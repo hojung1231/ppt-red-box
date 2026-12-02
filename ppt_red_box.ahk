@@ -2,7 +2,7 @@
 #SingleInstance Force
 CoordMode "Mouse", "Screen"
 
-appVersion := "1.0.84"
+appVersion := "1.0.85"
 updateUrl := "https://raw.githubusercontent.com/hojung1231/ppt-red-box/main/ppt_red_box.ahk"
 updateRequest := false
 updateDeadline := 0
@@ -20,30 +20,20 @@ catiaRemoveFaceRepeat := false
 catiaQuickTrimRepeat := false
 
 
-pptTabPending := false
-pptTabUsed := false
 
 if A_LineFile = A_ScriptFullPath
     InitializeApp()
 
-#HotIf WinActive("ahk_exe POWERPNT.EXE")
-$Tab::BeginPowerPointTab()
-$Tab Up::FinishPowerPointTab()
-#HotIf WinActive("ahk_exe POWERPNT.EXE") && GetKeyState("Tab", "P")
-$1::TypePowerPointCircledDigit("1")
-$2::TypePowerPointCircledDigit("2")
-$3::TypePowerPointCircledDigit("3")
-$4::TypePowerPointCircledDigit("4")
-$5::TypePowerPointCircledDigit("5")
-$6::TypePowerPointCircledDigit("6")
-$7::TypePowerPointCircledDigit("7")
-$8::TypePowerPointCircledDigit("8")
-$9::TypePowerPointCircledDigit("9")
 #HotIf WinActive("ahk_exe POWERPNT.EXE") && (GetKeyState("LShift", "P") || GetKeyState("RShift", "P"))
-*^sc04B::HandlePowerPointAlignment(0, "sc04B", "sc04D", 0)
-*^sc04D::HandlePowerPointAlignment(2, "sc04D", "sc04B", 0)
-*^sc048::HandlePowerPointAlignment(3, "sc048", "sc050", 1)
-*^sc050::HandlePowerPointAlignment(5, "sc050", "sc048", 1)
+*^sc04F::HandlePowerPointNumpadDigit(1, "sc04F")
+*^sc050::HandlePowerPointNumpadDigit(2, "sc050")
+*^sc051::HandlePowerPointNumpadDigit(3, "sc051")
+*^sc04B::HandlePowerPointNumpadDigit(4, "sc04B")
+*^sc04C::HandlePowerPointNumpadDigit(5, "sc04C")
+*^sc04D::HandlePowerPointNumpadDigit(6, "sc04D")
+*^sc047::HandlePowerPointNumpadDigit(7, "sc047")
+*^sc048::HandlePowerPointNumpadDigit(8, "sc048")
+*^sc049::HandlePowerPointNumpadDigit(9, "sc049")
 #HotIf WinActive("ahk_exe POWERPNT.EXE")
 ^1:: {
     InsertPowerPointTable()
@@ -1339,33 +1329,21 @@ IsPowerPointTextEditing() {
         return false
 }
 
-BeginPowerPointTab() {
-    global pptTabPending, pptTabUsed
-    if pptTabPending
+HandlePowerPointNumpadDigit(digit, key) {
+    if IsPowerPointTextEditing() {
+        SendText Chr(0x2460 + digit - 1)
+        KeyWait key
         return
-    pptTabPending := true
-    pptTabUsed := false
-    KeyWait "Tab"
-    FinishPowerPointTab()
-}
-
-FinishPowerPointTab() {
-    global pptTabPending
-    if !pptTabPending
-        return
-    pptTabPending := false
-    if !pptTabUsed && WinActive("ahk_exe POWERPNT.EXE")
-        SendEvent "{Blind}{Tab}"
-}
-
-TypePowerPointCircledDigit(key) {
-    global pptTabUsed
-    pptTabUsed := true
-    if pptTabPending && IsPowerPointTextEditing()
-        SendText Chr(0x2460 + Integer(key) - 1)
-    else
-        SendEvent "{Tab}" key
-    KeyWait key
+    }
+    switch digit {
+        case 4: HandlePowerPointAlignment(0, key, "sc04D", 0)
+        case 6: HandlePowerPointAlignment(2, key, "sc04B", 0)
+        case 8: HandlePowerPointAlignment(3, key, "sc050", 1)
+        case 2: HandlePowerPointAlignment(5, key, "sc048", 1)
+        default:
+            ShowHint("텍스트를 편집할 때 원문자를 입력할 수 있습니다.")
+            KeyWait key
+    }
 }
 
 InsertPowerPointTable() {
@@ -1828,7 +1806,7 @@ ShowShortcutWindow(*) {
             ["Ctrl+Shift+N", "흰색 네온 효과 켜기·끄기 (3pt, 투명도 10%)"],
             ["F3", "선택한 텍스트에 기본 글꼴·크기 적용"],
             ["Ctrl+1", "5행 3열 표 · 기본 글꼴·크기, 가운데 정렬"],
-            ["Tab + 1~9", "텍스트 편집 중 Tab을 누른 채 숫자 → ①~⑨"],
+            ["Ctrl+Shift+넘 1~9", "텍스트 편집 중 원문자 ①~⑨ 입력"],
             ["Shift+휠", "표 행 → 아래로 추가, 위로 마지막 행 삭제"],
             ["Ctrl+Shift+X", "텍스트 상자 → 가운데 정렬, 자동 크기, 글자 네온"],
             ["Ctrl+Shift+" Chr(96), "선 종류 → 실선, 사각 점선, 파선"],
