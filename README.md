@@ -46,3 +46,7 @@ PowerPoint 텍스트 편집 중 Ctrl+Shift+넘패드 1~9를 누르면 ①~⑨가
 앱이 시작할 때와 실행 중 한 시간마다 이 저장소의 `main` 브랜치를 확인합니다. 앱의 **업데이트 확인** 버튼으로 즉시 확인할 수도 있습니다. 새 버전은 문법 검사 후 PowerPoint 창이 비활성화되면 적용되고 매크로만 다시 시작됩니다.
 
 새 버전을 게시하려면 `ppt_red_box.ahk`의 `appVersion`을 올리고 해당 파일을 `main`에 커밋합니다.
+
+## CATIA의 Body·셋별 색상
+
+CATIA V5 탭의 **Body·셋별 색상 다르게** 버튼을 누르면 현재 CATPart의 각 Body·Geometrical Set·Ordered Geometrical Set에 서로 다른 색상을 지정합니다. 같은 Body·셋의 스킨들은 같은 색이며, 중첩된 Body·셋은 각각 별도 색상을 받습니다. 조립품에서는 대상 파트의 개체를 선택한 뒤 실행합니다. 기존 색상을 변경하며 숨김 상태와 투명도는 유지합니다.

@@ -2,7 +2,7 @@
 #SingleInstance Force
 CoordMode "Mouse", "Screen"
 
-appVersion := "1.0.85"
+appVersion := "1.0.86"
 updateUrl := "https://raw.githubusercontent.com/hojung1231/ppt-red-box/main/ppt_red_box.ahk"
 updateRequest := false
 updateDeadline := 0
@@ -375,6 +375,96 @@ AdjustCatiaBodyOpacity(delta) {
             try catia.HSOSynchronized := oldSynchronization
     }
 }
+
+ColorCatiaContainers(*) {
+    selection := 0
+    saved := []
+    restoreSync := false
+    try {
+        catia := ComObjActive("CATIA.Application")
+        document := catia.ActiveDocument
+        selection := document.Selection
+        Loop selection.Count2
+            saved.Push(selection.Item2(A_Index).Value)
+        part := 0
+        try part := document.Part
+        if !part && saved.Length
+            part := FindCatiaOwningPart(saved[1])
+        if !part
+            throw Error("색상을 바꿀 CATPart를 활성화하세요. 조립품에서는 해당 파트의 개체를 선택하세요.")
+        groups := []
+        CollectCatiaColorContainers(part, groups, Map())
+        if !groups.Length
+            throw Error("현재 파트에 Body 또는 Geometrical Set이 없습니다.")
+        oldSync := catia.HSOSynchronized
+        catia.HSOSynchronized := false
+        restoreSync := true
+        count := ApplyCatiaContainerColors(selection, part, groups)
+        try catia.ActiveWindow.ActiveViewer.Update()
+        ShowHint(count "개 Body·셋의 색상을 변경했습니다.")
+    } catch as issue {
+        ShowHint(issue.Message)
+    } finally {
+        if selection {
+            try selection.Clear()
+            for item in saved
+                try selection.Add(item)
+        }
+        if restoreSync
+            try catia.HSOSynchronized := oldSync
+    }
+}
+
+CollectCatiaColorContainers(parent, groups, visited) {
+    for property in ["Bodies", "HybridBodies", "OrderedGeometricalSets"] {
+        collection := 0
+        try collection := parent.%property%
+        if !collection
+            continue
+        Loop collection.Count {
+            container := collection.Item(A_Index)
+            identity := ComObjValue(container)
+            if visited.Has(identity)
+                continue
+            visited[identity] := container
+            groups.Push(container)
+            CollectCatiaColorContainers(container, groups, visited)
+        }
+    }
+}
+
+ApplyCatiaContainerColors(selection, part, groups) {
+    for index, container in groups {
+        rgb := CatiaContainerColor(index)
+        selection.Clear()
+        selection.Add(container)
+        ; Batch tree elements so all skins in this container share one color.
+        ; Nested containers are recolored afterwards with their own color.
+        selection.Search("Name=*,sel")
+        if selection.Count2
+            selection.VisProperties.SetRealColor(rgb[1], rgb[2], rgb[3], 0)
+        selection.Clear()
+        selection.Add(container)
+        selection.VisProperties.SetRealColor(rgb[1], rgb[2], rgb[3], 0)
+    }
+    return groups.Length
+}
+
+CatiaContainerColor(index) {
+    hue := Mod((index - 1) * 137.507764, 360) / 60
+    chroma := 0.88 * 0.65
+    x := chroma * (1 - Abs(Mod(hue, 2) - 1))
+    switch Floor(hue) {
+        case 0: rgb := [chroma, x, 0]
+        case 1: rgb := [x, chroma, 0]
+        case 2: rgb := [0, chroma, x]
+        case 3: rgb := [0, x, chroma]
+        case 4: rgb := [x, 0, chroma]
+        default: rgb := [chroma, 0, x]
+    }
+    return [Round((rgb[1] + 0.308) * 255), Round((rgb[2] + 0.308) * 255), Round((rgb[3] + 0.308) * 255)]
+}
+
 
 FindCatiaContainer(original) {
     container := 0
@@ -1790,7 +1880,7 @@ ShowShortcutWindow(*) {
         window := Gui(, "PowerPoint 그리기 도구")
         window.MarginX := 18, window.MarginY := 16
         window.SetFont("s13 Bold", "Malgun Gothic")
-        tabs := window.AddTab3("w550 h310", ["PowerPoint", "CATIA V5"])
+        tabs := window.AddTab3("w550 h350", ["PowerPoint", "CATIA V5"])
         tabs.UseTab(1)
         window.AddText("w515", "PowerPoint 단축키")
         window.SetFont("s9 Norm", "Malgun Gothic")
@@ -1817,6 +1907,7 @@ ShowShortcutWindow(*) {
         list.ModifyCol(2, 382)
         tabs.UseTab(2)
         window.AddText("w515", "CATIA V5 · Part Design / GSD")
+        window.AddButton("w250 h28", "Body·셋별 색상 다르게").OnEvent("Click", ColorCatiaContainers)
         catiaList := window.AddListView("w515 r9 -Multi", ["단축키", "동작"])
         catiaList.Add(, "MM", "Measure Between 실행")
         catiaList.Add(, "Ctrl+Shift+휠", "상위 Body 투명도 · 위로 투명, 아래로 불투명")
