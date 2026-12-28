@@ -2,7 +2,7 @@
 #SingleInstance Force
 CoordMode "Mouse", "Screen"
 
-appVersion := "1.0.87"
+appVersion := "1.0.88"
 updateUrl := "https://raw.githubusercontent.com/hojung1231/ppt-red-box/main/ppt_red_box.ahk"
 updateRequest := false
 updateDeadline := 0
@@ -376,6 +376,175 @@ AdjustCatiaBodyOpacity(delta) {
     }
 }
 
+CreateCatiaOffsetPlanes(spacingInput, countInput, autoSections, status, button, *) {
+    createdPlanes := 0, createdSections := 0
+    oldWork := 0
+    button.Enabled := false
+    try {
+        spacing := Trim(spacingInput.Text)
+        copies := Trim(countInput.Text)
+        if !IsNumber(spacing) || Number(spacing) = 0
+            throw Error("간격은 0이 아닌 mm 값으로 입력하세요. 음수는 반대 방향입니다.")
+        if !IsInteger(copies) || copies < 1 || copies > 1000
+            throw Error("복사 개수는 1~1000 사이의 정수로 입력하세요.")
+        catia := ComObjActive("CATIA.Application")
+        document := catia.ActiveDocument
+        if document.Selection.Count2 != 1
+            throw Error("Product 트리에서 기준 평면 하나를 선택하세요.")
+        item := document.Selection.Item2(1)
+        plane := item.Value
+        part := FindCatiaOwningPart(plane)
+        leaf := item.LeafProduct
+        root := document.Product
+        frame := CatiaPlaneFrame(catia, part, plane, leaf, root)
+        oldWork := part.InWorkObject
+        target := part.HybridBodies.Add()
+        target.Name := "Section_Planes"
+        reference := part.CreateReferenceFromObject(plane)
+        Loop Integer(copies) {
+            status.Text := "평면 생성 중 " A_Index "/" copies
+            copy := part.HybridShapeFactory.AddNewPlaneOffset(reference, Number(spacing) * A_Index, false)
+            target.AppendHybridShape(copy)
+            copy.Name := plane.Name "_" A_Index
+            part.UpdateObject(copy)
+            createdPlanes += 1
+            if autoSections.Value {
+                frame := CatiaPlaneFrame(catia, part, copy, leaf, root)
+                AddCatiaPlaneSection(catia, root, frame, copy.Name)
+                createdSections += 1
+            }
+        }
+        status.Text := "평면 " createdPlanes "개 · Section " createdSections "개 생성 완료"
+    } catch as issue {
+        status.Text := "생성: 평면 " createdPlanes "개 / Section " createdSections "개 · " issue.Message
+    } finally {
+        if oldWork
+            try part.InWorkObject := oldWork
+        button.Enabled := true
+    }
+}
+
+CreateCatiaSectionsFromPlanes(status, button, *) {
+    completed := 0
+    button.Enabled := false
+    try {
+        catia := ComObjActive("CATIA.Application")
+        document := catia.ActiveDocument
+        root := document.Product
+        selection := document.Selection
+        if !selection.Count2
+            throw Error("Product 트리에서 Section으로 만들 평면들을 선택하세요.")
+        entries := []
+        Loop selection.Count2 {
+            item := selection.Item2(A_Index)
+            part := FindCatiaOwningPart(item.Value)
+            frame := CatiaPlaneFrame(catia, part, item.Value, item.LeafProduct, root)
+            entries.Push({frame: frame, name: item.Value.Name})
+        }
+        for entry in entries {
+            AddCatiaPlaneSection(catia, root, entry.frame, entry.name)
+            completed += 1
+        }
+        status.Text := "선택 평면으로 Section " completed "개 생성 완료"
+    } catch as issue {
+        status.Text := "Section " completed "개 생성 · " issue.Message
+    } finally {
+        button.Enabled := true
+    }
+}
+
+CatiaPlaneFrame(catia, part, plane, leaf, root) {
+    script := "
+    (
+    Function PlaneFrame(part, plane, leaf, root)
+        Dim values(8), frame(11), transform(11), rotated(11), measurable, reference
+        Dim occurrence, i, j, k, depth, result, length
+        Set reference = part.CreateReferenceFromObject(plane)
+        Set measurable = CATIA.ActiveDocument.GetWorkbench("SPAWorkbench").GetMeasurable(reference)
+        measurable.GetPlane values
+        For i = 0 To 2
+            frame(i) = values(i + 3)
+            frame(i + 3) = values(i + 6)
+            frame(i + 9) = values(i)
+        Next
+        frame(6) = frame(1)*frame(5) - frame(2)*frame(4)
+        frame(7) = frame(2)*frame(3) - frame(0)*frame(5)
+        frame(8) = frame(0)*frame(4) - frame(1)*frame(3)
+        For k = 0 To 2
+            length = Sqr(frame(k*3)^2 + frame(k*3+1)^2 + frame(k*3+2)^2)
+            If length < 0.000001 Then Err.Raise 5, , "Invalid plane axes."
+            For i = 0 To 2
+                frame(k*3+i) = frame(k*3+i) / length
+            Next
+        Next
+        If leaf.Name = "InvalidLeafProduct" Then Err.Raise 5, , "Select the plane inside its Product instance."
+        Set occurrence = leaf
+        depth = 0
+        Do While Not occurrence Is root
+            depth = depth + 1
+            If depth > 50 Then Err.Raise 5, , "Product instance path is invalid."
+            occurrence.Position.GetComponents transform
+            For k = 0 To 3
+                For i = 0 To 2
+                    rotated(k*3+i) = 0
+                    For j = 0 To 2
+                        rotated(k*3+i) = rotated(k*3+i) + transform(j*3+i)*frame(k*3+j)
+                    Next
+                    If k = 3 Then rotated(k*3+i) = rotated(k*3+i) + transform(i+9)
+                Next
+            Next
+            For i = 0 To 11
+                frame(i) = rotated(i)
+            Next
+            Set occurrence = occurrence.Parent.Parent
+        Loop
+        result = ""
+        For i = 0 To 11
+            If i > 0 Then result = result & "|"
+            result = result & CStr(frame(i))
+        Next
+        PlaneFrame = result
+    End Function
+    )"
+    parameters := ComObjArray(12, 4)
+    parameters[0] := part
+    parameters[1] := plane
+    parameters[2] := leaf
+    parameters[3] := root
+    result := StrSplit(catia.SystemService.Evaluate(script, 0, "PlaneFrame", parameters), "|")
+    if result.Length != 12
+        throw Error("선택한 평면의 위치를 읽을 수 없습니다.")
+    frame := ComObjArray(12, 12)
+    Loop 12
+        frame[A_Index - 1] := Number(result[A_Index])
+    return frame
+}
+
+AddCatiaPlaneSection(catia, root, frame, name) {
+    sections := root.GetTechnologicalObject("Sections")
+    existing := Map()
+    Loop sections.Count
+        existing[sections.Item(A_Index).Name] := true
+    base := name "_Section"
+    name := base
+    suffix := 2
+    while existing.Has(name) {
+        name := base "_" suffix
+        suffix += 1
+    }
+    section := sections.Add()
+    try {
+        section.Type := 0 ; catSectionTypePlane
+        section.SetPosition(frame)
+        section.Name := name
+    } catch as issue {
+        try sections.Remove(section.Name)
+        throw issue
+    }
+    return section
+}
+
+
 ExportCatiaSelectedSections(status, button, *) {
     static busy := false
     if busy
@@ -392,7 +561,7 @@ ExportCatiaSelectedSections(status, button, *) {
             item := selection.Item2(A_Index)
             if item.Type != "Section"
                 throw Error("Applications > Sections 아래의 Section들만 복수 선택하세요.")
-            sections.Push(item.Value)
+            sections.Push(ResolveCatiaSelectedSection(source, item.Value.Name))
         }
         if !sections.Length
             throw Error("저장할 Section을 CATIA 트리에서 먼저 선택하세요.")
@@ -429,6 +598,22 @@ ExportCatiaSelectedSections(status, button, *) {
     }
 }
 
+ResolveCatiaSelectedSection(source, name) {
+    collection := source.Product.GetTechnologicalObject("Sections")
+    found := 0
+    Loop collection.Count {
+        section := collection.Item(A_Index)
+        if section.Name = name {
+            if found
+                throw Error("같은 이름의 Section이 여러 개입니다. 이름을 구분해주세요: " name)
+            found := section
+        }
+    }
+    if !found
+        throw Error("Sections 목록에서 찾을 수 없습니다: " name)
+    return found
+}
+
 CatiaSectionDxfPath(folder, name) {
     name := RegExReplace(name, '[<>:"/\\|?*\x00-\x1F]', "_")
     name := RTrim(SubStr(name, 1, 100), " .")
@@ -455,11 +640,7 @@ ExportCatiaSectionDxf(catia, section, path) {
         Set drawing = Nothing
         failure = ""
         Do
-            stage = "Section geometry"
-            If section.IsEmpty = 0 Then
-                failure = "The section has no curves."
-                Exit Do
-            End If
+            stage = "Section position"
             section.GetPosition axes
             If Err.Number <> 0 Then Exit Do
             stage = "Section export"
@@ -2007,7 +2188,7 @@ ShowShortcutWindow(*) {
         window := Gui(, "PowerPoint 그리기 도구")
         window.MarginX := 18, window.MarginY := 16
         window.SetFont("s13 Bold", "Malgun Gothic")
-        tabs := window.AddTab3("w550 h395", ["PowerPoint", "CATIA V5"])
+        tabs := window.AddTab3("w550 h435", ["PowerPoint", "CATIA V5"])
         tabs.UseTab(1)
         window.AddText("w515", "PowerPoint 단축키")
         window.SetFont("s9 Norm", "Malgun Gothic")
@@ -2038,7 +2219,17 @@ ShowShortcutWindow(*) {
         sectionExport := window.AddButton("x+8 yp w250 h28", "선택 Section → 개별 DXF 저장")
         sectionStatus := window.AddText("xm+12 y+6 w515", "트리에서 Section들을 선택한 뒤 저장 폴더를 지정하세요.")
         sectionExport.OnEvent("Click", ExportCatiaSelectedSections.Bind(sectionStatus))
-        catiaList := window.AddListView("w515 r9 -Multi", ["단축키", "동작"])
+        window.AddText("xm+12 y+10", "평면 간격(mm)")
+        planeSpacing := window.AddEdit("x+6 yp-3 w65", "10")
+        window.AddText("x+10 yp+3", "복사 개수")
+        planeCount := window.AddEdit("x+6 yp-3 w55", "10")
+        planeAuto := window.AddCheckbox("x+10 yp+3 Checked", "Section도 생성")
+        planeCopy := window.AddButton("xm+12 y+8 w250 h28", "기준 평면 간격 복사")
+        planeSections := window.AddButton("x+8 yp w250 h28", "선택 평면들 → Section 생성")
+        planeStatus := window.AddText("xm+12 y+6 w515", "복사 개수는 원본 제외 · 음수 간격은 반대 방향")
+        planeCopy.OnEvent("Click", CreateCatiaOffsetPlanes.Bind(planeSpacing, planeCount, planeAuto, planeStatus))
+        planeSections.OnEvent("Click", CreateCatiaSectionsFromPlanes.Bind(planeStatus))
+        catiaList := window.AddListView("w515 r6 -Multi", ["단축키", "동작"])
         catiaList.Add(, "MM", "Measure Between 실행")
         catiaList.Add(, "Ctrl+Shift+휠", "상위 Body 투명도 · 위로 투명, 아래로 불투명")
         catiaList.Add(, "Ctrl+1", "모든 솔리드 Body 숨기기·표시")

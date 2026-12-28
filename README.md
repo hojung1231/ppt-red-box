@@ -54,3 +54,9 @@ CATIA V5 탭의 **Body·셋별 색상 다르게** 버튼을 누르면 현재 CAT
 ## CATIA Section 개별 DXF 저장
 
 Product의 Applications > Sections 아래에서 저장할 Section들을 Ctrl로 복수 선택하고, 매크로 CATIA V5 탭의 **선택 Section → 개별 DXF 저장** 버튼을 누릅니다. 저장 폴더를 선택하면 각 Section 이름의 1:1 DXF 파일이 생성됩니다. 같은 이름의 파일이 있으면 번호를 붙이며, 빈 단면이나 변환 실패는 결과에 표시됩니다. 변환에 사용한 임시 Part·Drawing은 자동으로 닫습니다.
+
+## CATIA 평면 간격 복사와 Section 생성
+
+Product 트리에서 기준 평면 하나를 선택하고 CATIA 탭에서 간격(mm)과 복사 개수를 입력한 뒤 **기준 평면 간격 복사**를 누릅니다. 복사 개수는 원본을 제외한 추가 개수이며, 음수 간격은 반대 방향입니다. 평면은 원본 파트의 Section_Planes 셋에 생성됩니다. **Section도 생성**을 체크하면 복사 평면마다 Product의 Section을 함께 만듭니다.
+
+기존 평면들은 복수 선택 후 **선택 평면들 → Section 생성**으로 Section만 만들 수 있습니다. 파트 인스턴스와 상위 Product의 이동·회전을 반영합니다. 생성 후 평면을 수정하거나 제품을 이동하면 Section 위치를 다시 생성해야 합니다.
