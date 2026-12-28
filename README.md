@@ -50,3 +50,7 @@ PowerPoint 텍스트 편집 중 Ctrl+Shift+넘패드 1~9를 누르면 ①~⑨가
 ## CATIA의 Body·셋별 색상
 
 CATIA V5 탭의 **Body·셋별 색상 다르게** 버튼을 누르면 현재 CATPart의 각 Body·Geometrical Set·Ordered Geometrical Set에 서로 다른 색상을 지정합니다. 같은 Body·셋의 스킨들은 같은 색이며, 중첩된 Body·셋은 각각 별도 색상을 받습니다. 조립품에서는 대상 파트의 개체를 선택한 뒤 실행합니다. 기존 색상을 변경하며 숨김 상태와 투명도는 유지합니다.
+
+## CATIA Section 개별 DXF 저장
+
+Product의 Applications > Sections 아래에서 저장할 Section들을 Ctrl로 복수 선택하고, 매크로 CATIA V5 탭의 **선택 Section → 개별 DXF 저장** 버튼을 누릅니다. 저장 폴더를 선택하면 각 Section 이름의 1:1 DXF 파일이 생성됩니다. 같은 이름의 파일이 있으면 번호를 붙이며, 빈 단면이나 변환 실패는 결과에 표시됩니다. 변환에 사용한 임시 Part·Drawing은 자동으로 닫습니다.

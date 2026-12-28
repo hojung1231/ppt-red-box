@@ -2,7 +2,7 @@
 #SingleInstance Force
 CoordMode "Mouse", "Screen"
 
-appVersion := "1.0.86"
+appVersion := "1.0.87"
 updateUrl := "https://raw.githubusercontent.com/hojung1231/ppt-red-box/main/ppt_red_box.ahk"
 updateRequest := false
 updateDeadline := 0
@@ -375,6 +375,133 @@ AdjustCatiaBodyOpacity(delta) {
             try catia.HSOSynchronized := oldSynchronization
     }
 }
+
+ExportCatiaSelectedSections(status, button, *) {
+    static busy := false
+    if busy
+        return
+    busy := true
+    button.Enabled := false
+    source := 0
+    try {
+        catia := ComObjActive("CATIA.Application")
+        source := catia.ActiveDocument
+        selection := source.Selection
+        sections := []
+        Loop selection.Count2 {
+            item := selection.Item2(A_Index)
+            if item.Type != "Section"
+                throw Error("Applications > Sections 아래의 Section들만 복수 선택하세요.")
+            sections.Push(item.Value)
+        }
+        if !sections.Length
+            throw Error("저장할 Section을 CATIA 트리에서 먼저 선택하세요.")
+        folder := DirSelect(, 3, "선택한 Section들의 DXF 저장 폴더")
+        if folder = "" {
+            status.Text := "저장을 취소했습니다."
+            return
+        }
+        completed := 0, failures := []
+        for index, section in sections {
+            status.Text := "DXF 저장 중 " index "/" sections.Length " · " section.Name
+            path := CatiaSectionDxfPath(folder, section.Name)
+            try {
+                ExportCatiaSectionDxf(catia, section, path)
+                completed += 1
+            } catch as issue {
+                failures.Push(section.Name " · " issue.Message)
+            }
+        }
+        status.Text := "DXF " completed "개 저장 · 실패 " failures.Length "개"
+        if failures.Length {
+            message := "저장 폴더: " folder "`n`n"
+            for failure in failures
+                message .= failure "`n"
+            MsgBox message, "Section DXF 저장 결과", "Icon!"
+        }
+    } catch as issue {
+        status.Text := issue.Message
+    } finally {
+        if source
+            try source.Activate()
+        button.Enabled := true
+        busy := false
+    }
+}
+
+CatiaSectionDxfPath(folder, name) {
+    name := RegExReplace(name, '[<>:"/\\|?*\x00-\x1F]', "_")
+    name := RTrim(SubStr(name, 1, 100), " .")
+    if name = ""
+        name := "Section"
+    if RegExMatch(name, "i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)")
+        name := "_" name
+    path := folder "\" name ".dxf"
+    suffix := 2
+    while FileExist(path) {
+        path := folder "\" name " (" suffix ").dxf"
+        suffix += 1
+    }
+    return path
+}
+
+ExportCatiaSectionDxf(catia, section, path) {
+    script := "
+    (
+    Function SaveSectionDxf(section, path)
+        On Error Resume Next
+        Dim exported, drawing, view, axes(11), stage, failure
+        Set exported = Nothing
+        Set drawing = Nothing
+        failure = ""
+        Do
+            stage = "Section geometry"
+            If section.IsEmpty = 0 Then
+                failure = "The section has no curves."
+                Exit Do
+            End If
+            section.GetPosition axes
+            If Err.Number <> 0 Then Exit Do
+            stage = "Section export"
+            Set exported = section.Export
+            If Err.Number <> 0 Then Exit Do
+            stage = "Drawing creation"
+            Set drawing = CATIA.Documents.Add("Drawing")
+            If Err.Number <> 0 Then Exit Do
+            Set view = drawing.Sheets.ActiveSheet.Views.Add("Section")
+            If Err.Number <> 0 Then Exit Do
+            stage = "Section projection"
+            view.GenerativeBehavior.Document = exported.Product
+            If Err.Number <> 0 Then Exit Do
+            view.GenerativeBehavior.DefineFrontView axes(0), axes(1), axes(2), axes(3), axes(4), axes(5)
+            If Err.Number <> 0 Then Exit Do
+            view.Scale = 1
+            view.x = 0
+            view.y = 0
+            view.GenerativeBehavior.Update
+            If Err.Number <> 0 Then Exit Do
+            stage = "DXF export"
+            drawing.ExportData path, "dxf"
+        Loop While False
+        If Err.Number <> 0 Then failure = stage & ": " & Err.Description
+        Err.Clear
+        If Not drawing Is Nothing Then drawing.Close
+        Err.Clear
+        If Not exported Is Nothing Then exported.Close
+        Err.Clear
+        SaveSectionDxf = failure
+    End Function
+    )"
+    parameters := ComObjArray(12, 2)
+    parameters[0] := section
+    parameters[1] := path
+    failure := catia.SystemService.Evaluate(script, 0, "SaveSectionDxf", parameters)
+    if failure != ""
+        throw Error(failure)
+    if !FileExist(path) || FileGetSize(path) = 0
+        throw Error("DXF 파일이 생성되지 않았습니다.")
+}
+
 
 ColorCatiaContainers(*) {
     selection := 0
@@ -1880,7 +2007,7 @@ ShowShortcutWindow(*) {
         window := Gui(, "PowerPoint 그리기 도구")
         window.MarginX := 18, window.MarginY := 16
         window.SetFont("s13 Bold", "Malgun Gothic")
-        tabs := window.AddTab3("w550 h350", ["PowerPoint", "CATIA V5"])
+        tabs := window.AddTab3("w550 h395", ["PowerPoint", "CATIA V5"])
         tabs.UseTab(1)
         window.AddText("w515", "PowerPoint 단축키")
         window.SetFont("s9 Norm", "Malgun Gothic")
@@ -1908,6 +2035,9 @@ ShowShortcutWindow(*) {
         tabs.UseTab(2)
         window.AddText("w515", "CATIA V5 · Part Design / GSD")
         window.AddButton("w250 h28", "Body·셋별 색상 다르게").OnEvent("Click", ColorCatiaContainers)
+        sectionExport := window.AddButton("x+8 yp w250 h28", "선택 Section → 개별 DXF 저장")
+        sectionStatus := window.AddText("xm+12 y+6 w515", "트리에서 Section들을 선택한 뒤 저장 폴더를 지정하세요.")
+        sectionExport.OnEvent("Click", ExportCatiaSelectedSections.Bind(sectionStatus))
         catiaList := window.AddListView("w515 r9 -Multi", ["단축키", "동작"])
         catiaList.Add(, "MM", "Measure Between 실행")
         catiaList.Add(, "Ctrl+Shift+휠", "상위 Body 투명도 · 위로 투명, 아래로 불투명")
