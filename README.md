@@ -53,7 +53,7 @@ CATIA V5 탭의 **Body·셋별 색상 다르게** 버튼을 누르면 현재 CAT
 
 ## CATIA Section 개별 DXF 저장
 
-Product의 Applications > Sections 아래에서 저장할 Section들을 Ctrl로 복수 선택하고, 매크로 CATIA V5 탭의 **선택 Section → 개별 DXF 저장** 버튼을 누릅니다. 저장 폴더를 선택하면 각 Section 이름의 1:1 DXF 파일이 생성됩니다. 같은 이름의 파일이 있으면 번호를 붙이며, 빈 단면이나 변환 실패는 결과에 표시됩니다. 변환에 사용한 임시 Part·Drawing은 자동으로 닫습니다.
+Product의 Applications > Sections 아래에서 저장할 Section들을 Ctrl로 복수 선택하고, 매크로 CATIA V5 탭의 **선택 Section → 개별 DXF 저장** 버튼을 누릅니다. 저장 폴더를 선택하면 각 Section 이름의 1:1 DXF 파일이 생성됩니다. 같은 이름의 파일이 있으면 번호를 붙이며, 빈 단면이나 변환 실패는 결과에 표시됩니다. Section 결과의 원래 2D 폴리라인 절점을 읽어 직선 요소로 보존하고, CATIA의 DXF 저장기로 기록합니다. 파일의 실제 선 개수와 원본 단면의 폭·높이를 비교해 검증합니다. 폴리라인으로 제공되지 않는 곡선은 임의로 근사하지 않고 오류를 표시합니다. 변환에 사용한 임시 Part·Drawing은 자동으로 닫습니다.
 
 ## CATIA 평면 간격 복사와 Section 생성
 

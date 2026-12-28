@@ -2,7 +2,7 @@
 #SingleInstance Force
 CoordMode "Mouse", "Screen"
 
-appVersion := "1.0.88"
+appVersion := "1.0.89"
 updateUrl := "https://raw.githubusercontent.com/hojung1231/ppt-red-box/main/ppt_red_box.ahk"
 updateRequest := false
 updateDeadline := 0
@@ -633,56 +633,239 @@ CatiaSectionDxfPath(folder, name) {
 ExportCatiaSectionDxf(catia, section, path) {
     script := "
     (
-    Function SaveSectionDxf(section, path)
+    Function SectionPolylines(section)
         On Error Resume Next
-        Dim exported, drawing, view, axes(11), stage, failure
+        Dim exported, axes(11), output, failure
         Set exported = Nothing
-        Set drawing = Nothing
-        failure = ""
-        Do
-            stage = "Section position"
-            section.GetPosition axes
-            If Err.Number <> 0 Then Exit Do
-            stage = "Section export"
-            Set exported = section.Export
-            If Err.Number <> 0 Then Exit Do
-            stage = "Drawing creation"
-            Set drawing = CATIA.Documents.Add("Drawing")
-            If Err.Number <> 0 Then Exit Do
-            Set view = drawing.Sheets.ActiveSheet.Views.Add("Section")
-            If Err.Number <> 0 Then Exit Do
-            stage = "Section projection"
-            view.GenerativeBehavior.Document = exported.Product
-            If Err.Number <> 0 Then Exit Do
-            view.GenerativeBehavior.DefineFrontView axes(0), axes(1), axes(2), axes(3), axes(4), axes(5)
-            If Err.Number <> 0 Then Exit Do
-            view.Scale = 1
-            view.x = 0
-            view.y = 0
-            view.GenerativeBehavior.Update
-            If Err.Number <> 0 Then Exit Do
-            stage = "DXF export"
-            drawing.ExportData path, "dxf"
-        Loop While False
-        If Err.Number <> 0 Then failure = stage & ": " & Err.Description
-        Err.Clear
-        If Not drawing Is Nothing Then drawing.Close
+        section.GetPosition axes
+        If Err.Number = 0 Then Set exported = section.Export
+        If Err.Number = 0 Then output = ReadSectionSketches(exported.Part, axes)
+        If Err.Number <> 0 Then failure = Err.Description
         Err.Clear
         If Not exported Is Nothing Then exported.Close
         Err.Clear
-        SaveSectionDxf = failure
+        If failure <> "" Then
+            SectionPolylines = "ERROR:" & failure
+        Else
+            SectionPolylines = output
+        End If
+    End Function
+
+    Function ReadSectionSketches(parent, sectionAxes)
+        Dim output, props, prop, collection, child, i, sketch, axes(8), curve, j
+        Dim ranges(1), point(1), previous(1), k, low, high, length, chord, row
+        Dim sample(1), fraction, distance, dx, dy, dz, x, y
+        props = Array("Sketches", "HybridSketches")
+        For Each prop In props
+            Set collection = Nothing
+            On Error Resume Next
+            Set collection = Eval("parent." & prop)
+            Err.Clear
+            On Error GoTo 0
+            If Not collection Is Nothing Then
+                For i = 1 To collection.Count
+                    Set sketch = collection.Item(i)
+                    sketch.GetAbsoluteAxisData axes
+                    For j = 1 To sketch.GeometricElements.Count
+                        Set curve = sketch.GeometricElements.Item(j)
+                        If TypeName(curve) <> "Axis2D" And TypeName(curve) <> "Point2D" Then
+                            If Left(curve.Name, 9) <> "Polyline." Then Err.Raise 5, , "Unsupported curve: " & curve.Name
+                            curve.GetParamExtents ranges
+                            low = ranges(0)
+                            high = ranges(1)
+                            If Abs(low - Round(low)) > 0.00000001 Or Abs(high - Round(high)) > 0.00000001 Or high <= low Then
+                                Err.Raise 5, , "Unsupported non-polyline curve: " & curve.Name
+                            End If
+                            If high - low > 200000 Then Err.Raise 5, , "Too many polyline vertices."
+                            row = ""
+                            For k = CLng(low) To CLng(high)
+                                curve.GetPointAtParam CDbl(k), point
+                                If k > low Then
+                                    chord = Sqr((point(0)-previous(0))^2 + (point(1)-previous(1))^2)
+                                    For fraction = 1 To 3
+                                        curve.GetPointAtParam CDbl(k-1) + fraction/4, sample
+                                        If chord > 0.00000001 Then
+                                            distance = Abs((sample(0)-previous(0))*(point(1)-previous(1)) - (sample(1)-previous(1))*(point(0)-previous(0))) / chord
+                                            If distance > 0.000001 Then Err.Raise 5, , "Unexpected curved polyline segment: " & curve.Name
+                                        End If
+                                    Next
+                                End If
+                                dx = axes(0) + axes(3)*point(0) + axes(6)*point(1) - sectionAxes(9)
+                                dy = axes(1) + axes(4)*point(0) + axes(7)*point(1) - sectionAxes(10)
+                                dz = axes(2) + axes(5)*point(0) + axes(8)*point(1) - sectionAxes(11)
+                                x = dx*sectionAxes(0) + dy*sectionAxes(1) + dz*sectionAxes(2)
+                                y = dx*sectionAxes(3) + dy*sectionAxes(4) + dz*sectionAxes(5)
+                                If row <> "" Then row = row & ";"
+                                row = row & Replace(CStr(x), ",", ".") & "|" & Replace(CStr(y), ",", ".")
+                                previous(0) = point(0)
+                                previous(1) = point(1)
+                            Next
+                            output = output & row & vbLf
+                        End If
+                    Next
+                Next
+            End If
+        Next
+        props = Array("Bodies", "HybridBodies", "OrderedGeometricalSets")
+        For Each prop In props
+            Set collection = Nothing
+            On Error Resume Next
+            Set collection = Eval("parent." & prop)
+            Err.Clear
+            On Error GoTo 0
+            If Not collection Is Nothing Then
+                For i = 1 To collection.Count
+                    Set child = collection.Item(i)
+                    output = output & ReadSectionSketches(child, sectionAxes)
+                Next
+            End If
+        Next
+        ReadSectionSketches = output
+    End Function
+    )"
+    parameters := ComObjArray(12, 1)
+    parameters[0] := section
+    data := catia.SystemService.Evaluate(script, 0, "SectionPolylines", parameters)
+    if SubStr(data, 1, 6) = "ERROR:"
+        throw Error(SubStr(data, 7))
+    polylines := []
+    for row in StrSplit(Trim(data, "`r`n"), "`n", "`r") {
+        if row = ""
+            continue
+        points := []
+        for pair in StrSplit(row, ";") {
+            xy := StrSplit(pair, "|")
+            if xy.Length != 2 || !IsNumber(xy[1]) || !IsNumber(xy[2])
+                throw Error("단면 좌표를 읽을 수 없습니다.")
+            points.Push([Number(xy[1]), Number(xy[2])])
+        }
+        if points.Length >= 2
+            polylines.Push(points)
+    }
+    return WriteCatiaSectionDxf(catia, path, polylines)
+}
+
+WriteCatiaSectionDxf(catia, path, polylines) {
+    if !polylines.Length
+        throw Error("단면 곡선이 없어 DXF를 저장하지 않았습니다.")
+    data := "", vertexCount := 0, edgeCount := 0
+    for points in polylines {
+        row := ""
+        for point in points {
+            if vertexCount = 0
+                minX := point[1], maxX := point[1], minY := point[2], maxY := point[2]
+            minX := Min(minX, point[1]), maxX := Max(maxX, point[1])
+            minY := Min(minY, point[2]), maxY := Max(maxY, point[2])
+            if row != ""
+                row .= ";"
+            row .= Format("{:.12f}|{:.12f}", point[1], point[2])
+            vertexCount += 1
+        }
+        Loop points.Length - 1 {
+            a := points[A_Index], b := points[A_Index + 1]
+            if Abs(a[1]-b[1]) + Abs(a[2]-b[2]) > 0.000000001
+                edgeCount += 1
+        }
+        data .= row "`n"
+    }
+    if Max(maxX-minX, maxY-minY) < 0.000001
+        throw Error("단면 형상의 크기가 0입니다.")
+    script := "
+    (
+    Function DrawSectionDxf(data, path)
+        On Error Resume Next
+        Dim drawing, view, factory, row, points, xy, i, x, y, px, py, count, failure
+        Set drawing = Nothing
+        Set drawing = CATIA.Documents.Add("Drawing")
+        If Err.Number = 0 Then Set view = drawing.Sheets.ActiveSheet.Views.Item(1)
+        If Err.Number = 0 Then
+            view.Scale = 1
+            drawing.Sheets.ActiveSheet.Scale = 1
+            view.x = 0
+            view.y = 0
+            Set factory = view.Factory2D
+        End If
+        If Err.Number = 0 Then
+            For Each row In Split(data, vbLf)
+                If row <> "" Then
+                    points = Split(row, ";")
+                    For i = 0 To UBound(points)
+                        xy = Split(points(i), "|")
+                        x = CDbl(xy(0))
+                        y = CDbl(xy(1))
+                        If i > 0 Then
+                            If Abs(x-px) + Abs(y-py) > 0.000000001 Then
+                                factory.CreateLine px, py, x, y
+                                count = count + 1
+                            End If
+                        End If
+                        px = x
+                        py = y
+                        If Err.Number <> 0 Then Exit For
+                    Next
+                End If
+                If Err.Number <> 0 Then Exit For
+            Next
+        End If
+        If Err.Number = 0 And count = 0 Then Err.Raise 5, , "The section has no line segments."
+        If Err.Number = 0 Then drawing.ExportData path, "dxf"
+        If Err.Number <> 0 Then failure = Err.Description
+        Err.Clear
+        If Not drawing Is Nothing Then drawing.Close
+        Err.Clear
+        DrawSectionDxf = failure
     End Function
     )"
     parameters := ComObjArray(12, 2)
-    parameters[0] := section
+    parameters[0] := data
     parameters[1] := path
-    failure := catia.SystemService.Evaluate(script, 0, "SaveSectionDxf", parameters)
+    failure := catia.SystemService.Evaluate(script, 0, "DrawSectionDxf", parameters)
     if failure != ""
         throw Error(failure)
     if !FileExist(path) || FileGetSize(path) = 0
         throw Error("DXF 파일이 생성되지 않았습니다.")
+    VerifyCatiaSectionDxf(path, edgeCount, maxX-minX, maxY-minY)
+    return {lines: edgeCount, width: maxX-minX, height: maxY-minY}
 }
 
+
+VerifyCatiaSectionDxf(path, expectedLines, width, height) {
+    rows := StrSplit(FileRead(path), "`n", "`r")
+    inside := false, entity := "", count := 0
+    xs := [], ys := []
+    Loop Floor(rows.Length / 2) {
+        code := Trim(rows[2*A_Index-1])
+        value := Trim(rows[2*A_Index])
+        if code = "2" && value = "ENTITIES" {
+            inside := true
+            continue
+        }
+        if !inside
+            continue
+        if code = "0" {
+            if value = "ENDSEC"
+                break
+            entity := value
+            if entity = "LINE"
+                count += 1
+        }
+        if entity = "LINE" && IsNumber(value) {
+            if code = "10" || code = "11"
+                xs.Push(Number(value))
+            if code = "20" || code = "21"
+                ys.Push(Number(value))
+        }
+    }
+    if count != expectedLines || !xs.Length || !ys.Length
+        throw Error("DXF 단면 선 검증 실패 · 예상 " expectedLines "개 / 실제 " count "개")
+    minX := xs[1], maxX := xs[1], minY := ys[1], maxY := ys[1]
+    for x in xs
+        minX := Min(minX,x), maxX := Max(maxX,x)
+    for y in ys
+        minY := Min(minY,y), maxY := Max(maxY,y)
+    if Abs(maxX-minX-width) > 0.01 || Abs(maxY-minY-height) > 0.01
+        throw Error("DXF 단면 크기가 원본과 다릅니다.")
+}
 
 ColorCatiaContainers(*) {
     selection := 0
