@@ -2,7 +2,7 @@
 #SingleInstance Force
 CoordMode "Mouse", "Screen"
 
-appVersion := "1.0.91"
+appVersion := "1.0.92"
 updateUrl := "https://raw.githubusercontent.com/hojung1231/ppt-red-box/main/ppt_red_box.ahk"
 updateRequest := false
 updateDeadline := 0
@@ -401,6 +401,10 @@ CreateCatiaOffsetPlanes(spacingInput, countInput, autoSections, status, button, 
         target := part.HybridBodies.Add()
         target.Name := "Section_Planes"
         reference := part.CreateReferenceFromObject(plane)
+        if autoSections.Value {
+            AddCatiaPlaneSection(catia, root, frame, plane.Name)
+            createdSections += 1
+        }
         Loop Integer(copies) {
             status.Text := "평면 생성 중 " A_Index "/" copies
             copy := part.HybridShapeFactory.AddNewPlaneOffset(reference, Number(spacing) * A_Index, false)
@@ -434,12 +438,11 @@ CreateCatiaSectionsFromPlanes(status, button, *) {
         selection := document.Selection
         if !selection.Count2
             throw Error("Product 트리에서 Section으로 만들 평면들을 선택하세요.")
-        entries := []
+        entries := [], seen := Map()
         Loop selection.Count2 {
             item := selection.Item2(A_Index)
             part := FindCatiaOwningPart(item.Value)
-            frame := CatiaPlaneFrame(catia, part, item.Value, item.LeafProduct, root)
-            entries.Push({frame: frame, name: item.Value.Name})
+            AddCatiaPlaneSectionEntries(entries, seen, catia, root, part, item.Value, item.LeafProduct)
         }
         for entry in entries {
             AddCatiaPlaneSection(catia, root, entry.frame, entry.name)
@@ -453,13 +456,52 @@ CreateCatiaSectionsFromPlanes(status, button, *) {
     }
 }
 
+AddCatiaPlaneSectionEntries(entries, seen, catia, root, part, plane, leaf) {
+    ; Arrays made by this macro retain their original plane as the offset support.
+    candidate := plane.Parent
+    fromArray := false
+    Loop 3 {
+        if RegExMatch(candidate.Name, "^Section_Planes(?:\.\d+)?$") {
+            fromArray := true
+            break
+        }
+        try candidate := candidate.Parent
+        catch
+            break
+    }
+    if fromArray {
+        reference := plane.Plane
+        frame := CatiaPlaneFrame(catia, part, reference, leaf, root)
+        AddCatiaPlaneSectionEntry(entries, seen, frame, reference.DisplayName, part, leaf)
+    }
+    frame := CatiaPlaneFrame(catia, part, plane, leaf, root)
+    AddCatiaPlaneSectionEntry(entries, seen, frame, plane.Name, part, leaf)
+}
+
+AddCatiaPlaneSectionEntry(entries, seen, frame, name, part, leaf) {
+    key := part.Name "|" leaf.Name "|" name
+    Loop 12 {
+        value := frame[A_Index-1]
+        key .= "|" Format("{:.6f}", Abs(value) < 0.0000005 ? 0 : value)
+    }
+    if seen.Has(key)
+        return
+    seen[key] := true
+    entries.Push({frame: frame, name: name})
+}
+
+
 CatiaPlaneFrame(catia, part, plane, leaf, root) {
     script := "
     (
     Function PlaneFrame(part, plane, leaf, root)
         Dim values(8), frame(11), transform(11), rotated(11), measurable, reference
         Dim occurrence, i, j, k, depth, result, length
-        Set reference = part.CreateReferenceFromObject(plane)
+        If TypeName(plane) = "Reference" Then
+            Set reference = plane
+        Else
+            Set reference = part.CreateReferenceFromObject(plane)
+        End If
         Set measurable = CATIA.ActiveDocument.GetWorkbench("SPAWorkbench").GetMeasurable(reference)
         measurable.GetPlane values
         For i = 0 To 2
@@ -2332,7 +2374,7 @@ ShowShortcutWindow(*) {
         planeAuto := window.AddCheckbox("x+10 yp+3 Checked", "Section도 생성")
         planeCopy := window.AddButton("xm+12 y+8 w250 h28", "기준 평면 간격 복사")
         planeSections := window.AddButton("x+8 yp w250 h28", "선택 평면들 → Section 생성")
-        planeStatus := window.AddText("xm+12 y+6 w515", "복사 개수는 원본 제외 · 음수 간격은 반대 방향")
+        planeStatus := window.AddText("xm+12 y+6 w515", "복사 개수는 원본 제외 · Section은 기준 평면 포함")
         planeCopy.OnEvent("Click", CreateCatiaOffsetPlanes.Bind(planeSpacing, planeCount, planeAuto, planeStatus))
         planeSections.OnEvent("Click", CreateCatiaSectionsFromPlanes.Bind(planeStatus))
         catiaList := window.AddListView("w515 r6 -Multi", ["단축키", "동작"])
