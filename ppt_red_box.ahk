@@ -2,7 +2,7 @@
 #SingleInstance Force
 CoordMode "Mouse", "Screen"
 
-appVersion := "1.0.89"
+appVersion := "1.0.90"
 updateUrl := "https://raw.githubusercontent.com/hojung1231/ppt-red-box/main/ppt_red_box.ahk"
 updateRequest := false
 updateDeadline := 0
@@ -555,16 +555,11 @@ ExportCatiaSelectedSections(status, button, *) {
     try {
         catia := ComObjActive("CATIA.Application")
         source := catia.ActiveDocument
-        selection := source.Selection
-        sections := []
-        Loop selection.Count2 {
-            item := selection.Item2(A_Index)
-            if item.Type != "Section"
-                throw Error("Applications > Sections 아래의 Section들만 복수 선택하세요.")
-            sections.Push(ResolveCatiaSelectedSection(source, item.Value.Name))
+        sections := GetCatiaSectionsForExport(source)
+        if !sections.Length {
+            status.Text := "저장을 취소했습니다."
+            return
         }
-        if !sections.Length
-            throw Error("저장할 Section을 CATIA 트리에서 먼저 선택하세요.")
         folder := DirSelect(, 3, "선택한 Section들의 DXF 저장 폴더")
         if folder = "" {
             status.Text := "저장을 취소했습니다."
@@ -579,9 +574,10 @@ ExportCatiaSelectedSections(status, button, *) {
                 completed += 1
             } catch as issue {
                 failures.Push(section.Name " · " issue.Message)
+                break
             }
         }
-        status.Text := "DXF " completed "개 저장 · 실패 " failures.Length "개"
+        status.Text := "DXF " completed "개 저장 · 실패 " failures.Length "개 · 미처리 " (sections.Length-completed-failures.Length) "개"
         if failures.Length {
             message := "저장 폴더: " folder "`n`n"
             for failure in failures
@@ -630,242 +626,160 @@ CatiaSectionDxfPath(folder, name) {
     return path
 }
 
+GetCatiaSectionsForExport(source) {
+    sections := [], names := Map()
+    selection := source.Selection
+    Loop selection.Count2 {
+        item := selection.Item2(A_Index)
+        if !IsObject(item)
+            continue
+        try {
+            value := item.Value
+            if !IsObject(value)
+                continue
+            name := value.Name
+            section := ResolveCatiaSelectedSection(source, name)
+            if !names.Has(name) {
+                sections.Push(section)
+                names[name] := true
+            }
+        }
+    }
+    if sections.Length
+        return sections
+    collection := source.Product.GetTechnologicalObject("Sections")
+    if !collection.Count
+        throw Error("현재 Product에 Section이 없습니다.")
+    picker := Gui("+AlwaysOnTop", "내보낼 Section 선택")
+    picker.SetFont("s10", "Malgun Gothic")
+    picker.AddText("w500", "CATIA가 트리 선택 정보를 제공하지 않습니다. 저장할 Section을 체크하세요.")
+    list := picker.AddListView("w500 r16 Checked -Multi", ["Section"])
+    Loop collection.Count
+        list.Add(, collection.Item(A_Index).Name)
+    list.ModifyCol(1, 470)
+    picker.AddButton("w100", "전체 선택").OnEvent("Click", (*) => list.Modify(0, "Check"))
+    picker.AddButton("x+8 yp w100", "전체 해제").OnEvent("Click", (*) => list.Modify(0, "-Check"))
+    picker.AddButton("x+8 yp w100 Default", "선택 완료").OnEvent("Click", Accept)
+    picker.AddButton("x+8 yp w100", "취소").OnEvent("Click", (*) => picker.Destroy())
+    picker.OnEvent("Close", (*) => picker.Destroy())
+    picker.OnEvent("Escape", (*) => picker.Destroy())
+    picker.Show()
+    WinWaitClose "ahk_id " picker.Hwnd
+    return sections
+    Accept(*) {
+        row := 0
+        while row := list.GetNext(row, "Checked")
+            sections.Push(ResolveCatiaSelectedSection(source, list.GetText(row, 1)))
+        picker.Destroy()
+    }
+}
+
 ExportCatiaSectionDxf(catia, section, path) {
-    script := "
-    (
-    Function SectionPolylines(section)
-        On Error Resume Next
-        Dim exported, axes(11), output, failure
-        Set exported = Nothing
-        section.GetPosition axes
-        If Err.Number = 0 Then Set exported = section.Export
-        If Err.Number = 0 Then output = ReadSectionSketches(exported.Part, axes)
-        If Err.Number <> 0 Then failure = Err.Description
-        Err.Clear
-        If Not exported Is Nothing Then exported.Close
-        Err.Clear
-        If failure <> "" Then
-            SectionPolylines = "ERROR:" & failure
-        Else
-            SectionPolylines = output
-        End If
-    End Function
-
-    Function ReadSectionSketches(parent, sectionAxes)
-        Dim output, props, prop, collection, child, i, sketch, axes(8), curve, j
-        Dim ranges(1), point(1), previous(1), k, low, high, length, chord, row
-        Dim sample(1), fraction, distance, dx, dy, dz, x, y
-        props = Array("Sketches", "HybridSketches")
-        For Each prop In props
-            Set collection = Nothing
-            On Error Resume Next
-            Set collection = Eval("parent." & prop)
-            Err.Clear
-            On Error GoTo 0
-            If Not collection Is Nothing Then
-                For i = 1 To collection.Count
-                    Set sketch = collection.Item(i)
-                    sketch.GetAbsoluteAxisData axes
-                    For j = 1 To sketch.GeometricElements.Count
-                        Set curve = sketch.GeometricElements.Item(j)
-                        If TypeName(curve) <> "Axis2D" And TypeName(curve) <> "Point2D" Then
-                            If Left(curve.Name, 9) <> "Polyline." Then Err.Raise 5, , "Unsupported curve: " & curve.Name
-                            curve.GetParamExtents ranges
-                            low = ranges(0)
-                            high = ranges(1)
-                            If Abs(low - Round(low)) > 0.00000001 Or Abs(high - Round(high)) > 0.00000001 Or high <= low Then
-                                Err.Raise 5, , "Unsupported non-polyline curve: " & curve.Name
-                            End If
-                            If high - low > 200000 Then Err.Raise 5, , "Too many polyline vertices."
-                            row = ""
-                            For k = CLng(low) To CLng(high)
-                                curve.GetPointAtParam CDbl(k), point
-                                If k > low Then
-                                    chord = Sqr((point(0)-previous(0))^2 + (point(1)-previous(1))^2)
-                                    For fraction = 1 To 3
-                                        curve.GetPointAtParam CDbl(k-1) + fraction/4, sample
-                                        If chord > 0.00000001 Then
-                                            distance = Abs((sample(0)-previous(0))*(point(1)-previous(1)) - (sample(1)-previous(1))*(point(0)-previous(0))) / chord
-                                            If distance > 0.000001 Then Err.Raise 5, , "Unexpected curved polyline segment: " & curve.Name
-                                        End If
-                                    Next
-                                End If
-                                dx = axes(0) + axes(3)*point(0) + axes(6)*point(1) - sectionAxes(9)
-                                dy = axes(1) + axes(4)*point(0) + axes(7)*point(1) - sectionAxes(10)
-                                dz = axes(2) + axes(5)*point(0) + axes(8)*point(1) - sectionAxes(11)
-                                x = dx*sectionAxes(0) + dy*sectionAxes(1) + dz*sectionAxes(2)
-                                y = dx*sectionAxes(3) + dy*sectionAxes(4) + dz*sectionAxes(5)
-                                If row <> "" Then row = row & ";"
-                                row = row & Replace(CStr(x), ",", ".") & "|" & Replace(CStr(y), ",", ".")
-                                previous(0) = point(0)
-                                previous(1) = point(1)
-                            Next
-                            output = output & row & vbLf
-                        End If
-                    Next
-                Next
-            End If
-        Next
-        props = Array("Bodies", "HybridBodies", "OrderedGeometricalSets")
-        For Each prop In props
-            Set collection = Nothing
-            On Error Resume Next
-            Set collection = Eval("parent." & prop)
-            Err.Clear
-            On Error GoTo 0
-            If Not collection Is Nothing Then
-                For i = 1 To collection.Count
-                    Set child = collection.Item(i)
-                    output = output & ReadSectionSketches(child, sectionAxes)
-                Next
-            End If
-        Next
-        ReadSectionSketches = output
-    End Function
-    )"
-    parameters := ComObjArray(12, 1)
-    parameters[0] := section
-    data := catia.SystemService.Evaluate(script, 0, "SectionPolylines", parameters)
-    if SubStr(data, 1, 6) = "ERROR:"
-        throw Error(SubStr(data, 7))
-    polylines := []
-    for row in StrSplit(Trim(data, "`r`n"), "`n", "`r") {
-        if row = ""
-            continue
-        points := []
-        for pair in StrSplit(row, ";") {
-            xy := StrSplit(pair, "|")
-            if xy.Length != 2 || !IsNumber(xy[1]) || !IsNumber(xy[2])
-                throw Error("단면 좌표를 읽을 수 없습니다.")
-            points.Push([Number(xy[1]), Number(xy[2])])
+    source := catia.ActiveDocument
+    caption := catia.ActiveWindow.Caption
+    target := 0
+    for hwnd in WinGetList("ahk_exe CNEXT.exe") {
+        if InStr(WinGetTitle(hwnd), caption) {
+            target := hwnd
+            break
         }
-        if points.Length >= 2
-            polylines.Push(points)
     }
-    return WriteCatiaSectionDxf(catia, path, polylines)
-}
-
-WriteCatiaSectionDxf(catia, path, polylines) {
-    if !polylines.Length
-        throw Error("단면 곡선이 없어 DXF를 저장하지 않았습니다.")
-    data := "", vertexCount := 0, edgeCount := 0
-    for points in polylines {
-        row := ""
-        for point in points {
-            if vertexCount = 0
-                minX := point[1], maxX := point[1], minY := point[2], maxY := point[2]
-            minX := Min(minX, point[1]), maxX := Max(maxX, point[1])
-            minY := Min(minY, point[2]), maxY := Max(maxY, point[2])
-            if row != ""
-                row .= ";"
-            row .= Format("{:.12f}|{:.12f}", point[1], point[2])
-            vertexCount += 1
+    if !target
+        throw Error("CATIA 작업 창을 찾을 수 없습니다.")
+    pid := WinGetPID("ahk_id " target)
+    if WinExist("Save As ahk_pid " pid)
+        throw Error("열려 있는 CATIA 저장 창을 먼저 닫으세요.")
+    if InStr(section.Name, "'") || InStr(section.Name, "*") || InStr(section.Name, "?")
+        throw Error("Section 이름의 작은따옴표·*·? 문자를 바꾼 뒤 실행하세요.")
+    source.Activate()
+    WinActivate "ahk_id " target
+    source.Selection.Clear()
+    source.Selection.Search("Name='" section.Name "',all")
+    catia.StartCommand("Export the section(s)")
+    dialog := WinWait("Save As ahk_pid " pid, , 8)
+    if !dialog
+        throw Error("Section의 기본 Export 저장 창이 열리지 않았습니다.")
+    win := "ahk_id " dialog
+    WinActivate win
+    formats := ControlGetItems("ComboBox2", win)
+    choice := 0
+    for index, format in formats {
+        if StrLower(Trim(format)) = "dxf" {
+            choice := index
+            break
         }
-        Loop points.Length - 1 {
-            a := points[A_Index], b := points[A_Index + 1]
-            if Abs(a[1]-b[1]) + Abs(a[2]-b[2]) > 0.000000001
-                edgeCount += 1
-        }
-        data .= row "`n"
     }
-    if Max(maxX-minX, maxY-minY) < 0.000001
-        throw Error("단면 형상의 크기가 0입니다.")
-    script := "
-    (
-    Function DrawSectionDxf(data, path)
-        On Error Resume Next
-        Dim drawing, view, factory, row, points, xy, i, x, y, px, py, count, failure
-        Set drawing = Nothing
-        Set drawing = CATIA.Documents.Add("Drawing")
-        If Err.Number = 0 Then Set view = drawing.Sheets.ActiveSheet.Views.Item(1)
-        If Err.Number = 0 Then
-            view.Scale = 1
-            drawing.Sheets.ActiveSheet.Scale = 1
-            view.x = 0
-            view.y = 0
-            Set factory = view.Factory2D
-        End If
-        If Err.Number = 0 Then
-            For Each row In Split(data, vbLf)
-                If row <> "" Then
-                    points = Split(row, ";")
-                    For i = 0 To UBound(points)
-                        xy = Split(points(i), "|")
-                        x = CDbl(xy(0))
-                        y = CDbl(xy(1))
-                        If i > 0 Then
-                            If Abs(x-px) + Abs(y-py) > 0.000000001 Then
-                                factory.CreateLine px, py, x, y
-                                count = count + 1
-                            End If
-                        End If
-                        px = x
-                        py = y
-                        If Err.Number <> 0 Then Exit For
-                    Next
-                End If
-                If Err.Number <> 0 Then Exit For
-            Next
-        End If
-        If Err.Number = 0 And count = 0 Then Err.Raise 5, , "The section has no line segments."
-        If Err.Number = 0 Then drawing.ExportData path, "dxf"
-        If Err.Number <> 0 Then failure = Err.Description
-        Err.Clear
-        If Not drawing Is Nothing Then drawing.Close
-        Err.Clear
-        DrawSectionDxf = failure
-    End Function
-    )"
-    parameters := ComObjArray(12, 2)
-    parameters[0] := data
-    parameters[1] := path
-    failure := catia.SystemService.Evaluate(script, 0, "DrawSectionDxf", parameters)
-    if failure != ""
-        throw Error(failure)
+    if !choice
+        throw Error("기본 Export 창에 DXF 형식이 없습니다.")
+    ControlChooseIndex choice, "ComboBox2", win
+    nameEdit := FindCatiaDialogControl(dialog, "Edit", 1001)
+    saveButton := FindCatiaDialogControl(dialog, "Button", 1)
+    if !nameEdit || !saveButton
+        throw Error("Export 창의 파일명·저장 버튼을 찾을 수 없습니다.")
+    ControlFocus nameEdit
+    SendMessage 0xB1, 0, -1, nameEdit
+    ControlSendText path, nameEdit
+    ControlSend "{Tab}", nameEdit
+    inputDeadline := A_TickCount + 3000
+    while ControlGetText(nameEdit) != path && A_TickCount < inputDeadline
+        Sleep 25
+    if ControlGetText(nameEdit) != path
+        throw Error("DXF 저장 경로를 입력하지 못했습니다.")
+    if FileExist(path)
+        throw Error("같은 파일이 이미 존재합니다. 덮어쓰지 않았습니다.")
+    ControlFocus nameEdit
+    WinActivate win
+    if !WinWaitActive(win, , 3)
+        throw Error("CATIA Export 저장 창을 활성화하지 못했습니다.")
+    Sleep 150
+    PostMessage 0x111, 1, saveButton, , win
+    if !WinWaitClose(win, , 30)
+        throw Error("CATIA Export가 완료되지 않았습니다. 열린 저장 창을 확인하세요.")
+    deadline := A_TickCount + 15000
+    previousSize := -1, stable := 0
+    while A_TickCount < deadline {
+        if FileExist(path) {
+            size := FileGetSize(path)
+            stable := size > 0 && size = previousSize ? stable + 1 : 0
+            if stable >= 2
+                break
+            previousSize := size
+        }
+        Sleep 250
+    }
     if !FileExist(path) || FileGetSize(path) = 0
-        throw Error("DXF 파일이 생성되지 않았습니다.")
-    VerifyCatiaSectionDxf(path, edgeCount, maxX-minX, maxY-minY)
-    return {lines: edgeCount, width: maxX-minX, height: maxY-minY}
+        throw Error("저장을 취소했거나 DXF 파일이 생성되지 않았습니다.")
+    ValidateCatiaNativeDxf(path)
 }
 
+FindCatiaDialogControl(dialog, class, id) {
+    for hwnd in WinGetControlsHwnd("ahk_id " dialog) {
+        if WinGetClass("ahk_id " hwnd) = class && DllCall("GetDlgCtrlID", "Ptr", hwnd) = id
+            return hwnd
+    }
+    return 0
+}
 
-VerifyCatiaSectionDxf(path, expectedLines, width, height) {
+ValidateCatiaNativeDxf(path) {
     rows := StrSplit(FileRead(path), "`n", "`r")
-    inside := false, entity := "", count := 0
-    xs := [], ys := []
+    inside := false, count := 0
+    geometry := Map("LINE",1,"POLYLINE",1,"LWPOLYLINE",1,"ARC",1,"CIRCLE",1,"ELLIPSE",1,"SPLINE",1)
     Loop Floor(rows.Length / 2) {
-        code := Trim(rows[2*A_Index-1])
-        value := Trim(rows[2*A_Index])
-        if code = "2" && value = "ENTITIES" {
+        code := Trim(rows[2*A_Index-1]), value := Trim(rows[2*A_Index])
+        if code = "2" && value = "ENTITIES"
             inside := true
-            continue
-        }
-        if !inside
-            continue
-        if code = "0" {
+        if inside && code = "0" {
             if value = "ENDSEC"
                 break
-            entity := value
-            if entity = "LINE"
+            if geometry.Has(value)
                 count += 1
         }
-        if entity = "LINE" && IsNumber(value) {
-            if code = "10" || code = "11"
-                xs.Push(Number(value))
-            if code = "20" || code = "21"
-                ys.Push(Number(value))
-        }
     }
-    if count != expectedLines || !xs.Length || !ys.Length
-        throw Error("DXF 단면 선 검증 실패 · 예상 " expectedLines "개 / 실제 " count "개")
-    minX := xs[1], maxX := xs[1], minY := ys[1], maxY := ys[1]
-    for x in xs
-        minX := Min(minX,x), maxX := Max(maxX,x)
-    for y in ys
-        minY := Min(minY,y), maxY := Max(maxY,y)
-    if Abs(maxX-minX-width) > 0.01 || Abs(maxY-minY-height) > 0.01
-        throw Error("DXF 단면 크기가 원본과 다릅니다.")
+    if !count
+        throw Error("DXF에 단면 곡선이 없습니다.")
+    return count
 }
+
 
 ColorCatiaContainers(*) {
     selection := 0
