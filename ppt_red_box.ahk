@@ -2,7 +2,7 @@
 #SingleInstance Force
 CoordMode "Mouse", "Screen"
 
-appVersion := "1.0.90"
+appVersion := "1.0.91"
 updateUrl := "https://raw.githubusercontent.com/hojung1231/ppt-red-box/main/ppt_red_box.ahk"
 updateRequest := false
 updateDeadline := 0
@@ -627,35 +627,44 @@ CatiaSectionDxfPath(folder, name) {
 }
 
 GetCatiaSectionsForExport(source) {
-    sections := [], names := Map()
+    sections := [], names := Map(), unreadable := false
     selection := source.Selection
     Loop selection.Count2 {
         item := selection.Item2(A_Index)
-        if !IsObject(item)
+        if !IsObject(item) {
+            unreadable := true
             continue
+        }
         try {
             value := item.Value
-            if !IsObject(value)
+            if !IsObject(value) {
+                unreadable := true
                 continue
+            }
             name := value.Name
             section := ResolveCatiaSelectedSection(source, name)
             if !names.Has(name) {
                 sections.Push(section)
                 names[name] := true
             }
+        } catch {
+            unreadable := true
         }
     }
-    if sections.Length
+    if sections.Length && !unreadable
         return sections
     collection := source.Product.GetTechnologicalObject("Sections")
     if !collection.Count
         throw Error("현재 Product에 Section이 없습니다.")
+    sections := []
     picker := Gui("+AlwaysOnTop", "내보낼 Section 선택")
     picker.SetFont("s10", "Malgun Gothic")
     picker.AddText("w500", "CATIA가 트리 선택 정보를 제공하지 않습니다. 저장할 Section을 체크하세요.")
     list := picker.AddListView("w500 r16 Checked -Multi", ["Section"])
-    Loop collection.Count
-        list.Add(, collection.Item(A_Index).Name)
+    Loop collection.Count {
+        name := collection.Item(A_Index).Name
+        list.Add(names.Has(name) ? "Check" : "", name)
+    }
     list.ModifyCol(1, 470)
     picker.AddButton("w100", "전체 선택").OnEvent("Click", (*) => list.Modify(0, "Check"))
     picker.AddButton("x+8 yp w100", "전체 해제").OnEvent("Click", (*) => list.Modify(0, "-Check"))
